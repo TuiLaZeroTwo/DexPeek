@@ -229,6 +229,41 @@ impl<'a> Dex<'a> {
         Ok(bodies)
     }
 
+    pub fn calls(&self, target: &str, mut emit: impl FnMut(&str, u32) -> Result<()>) -> Result<()> {
+        let mut wanted = None;
+        for id in 0..self.methods.len() {
+            if self.signature(id as u32)? == target {
+                wanted = Some(id as u16);
+                break;
+            }
+        }
+        let Some(wanted) = wanted else {
+            return Ok(());
+        };
+        let version = u16::from(self.bytes[5] - b'0') * 10 + u16::from(self.bytes[6] - b'0');
+        for (caller, body) in self.bodies()? {
+            let mut name = None;
+            for (pc, id) in crate::code::invokes(body, version)
+                .map_err(|e| invalid(format!("method {caller}: {e}")))?
+            {
+                if id as usize >= self.methods.len() {
+                    return Err(invalid(format!(
+                        "invalid method {id} at @{pc:04x} in {caller}"
+                    )));
+                }
+                if id == wanted {
+                    if name.is_none() {
+                        name = Some(self.signature(caller)?);
+                    }
+                    if let Some(sig) = &name {
+                        emit(sig, pc)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn info(&self) -> String {
         format!(
             "{} bytes={} strings={} classes={} methods={}",

@@ -1,3 +1,4 @@
+mod code;
 mod dex;
 #[cfg(test)]
 mod fixture;
@@ -13,6 +14,9 @@ use std::{
 fn report(dex: &Dex, name: &str, cmd: &str, query: &str, mut out: impl Write) -> io::Result<()> {
     match cmd {
         "info" => writeln!(out, "{name}: {}", dex.info())?,
+        "calls" => dex.calls(query, |sig, pc| {
+            writeln!(out, "{name}: {} @{pc:04x}", sig.escape_debug())
+        })?,
         "classes" => {
             for class in dex.classes() {
                 writeln!(out, "{name}: {}", class?.escape_debug())?;
@@ -46,6 +50,28 @@ fn run(path: &Path, cmd: &str, query: &str) -> io::Result<()> {
 }
 
 #[test]
+fn call_rows() {
+    let b = fixture::calls();
+    let d = Dex::parse(&b).unwrap();
+    let mut out = Vec::new();
+    report(&d, "x", "calls", "Ldemo/Log;->write(I)V", &mut out).unwrap();
+    assert_eq!(out, b"x: Ldemo/Main;->run()V @0001\n");
+    assert!(code::valid_target(
+        "Ldemo/Log;-><init>([[ILjava/lang/String;)V"
+    ));
+    for bad in [
+        "log",
+        "Lx;->f()",
+        "Lx;->f(V)V",
+        "Lx;->f()[V",
+        "Lx;->f()II",
+        "L;->f()V",
+    ] {
+        assert!(!code::valid_target(bad));
+    }
+}
+
+#[test]
 fn output_rows() {
     let b = fixture::tiny();
     let d = Dex::parse(&b).unwrap();
@@ -72,9 +98,12 @@ fn main() -> ExitCode {
             PathBuf::from(path),
             q.to_str().unwrap_or_default(),
         ),
+        [cmd, path, q] if cmd == "calls" && q.to_str().is_some_and(code::valid_target) => {
+            ("calls", PathBuf::from(path), q.to_str().unwrap_or_default())
+        }
         _ => {
             eprintln!(
-                "usage: dexpeek <info|classes|strings> FILE.dex\n       dexpeek search FILE.dex TEXT"
+                "usage: dexpeek <info|classes|strings> FILE\n       dexpeek search FILE TEXT\n       dexpeek calls FILE 'Ldemo/Log;->write(I)V'"
             );
             return ExitCode::from(2);
         }
