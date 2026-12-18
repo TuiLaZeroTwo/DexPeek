@@ -82,6 +82,8 @@ Here, one caller contains two matching instructions. Offsets are hexadecimal, me
 
 ## Contributing
 
+To package a clean Windows x64 checkout, run `powershell -NoProfile -File scripts/package.ps1 -Version 0.1.0` with the version from `Cargo.toml`. The script builds both binaries, collects notices (including missing standard texts from SPDX), checks ZIP contents and writes a SHA-256 sidecar in `target/dist`. Packages are unsigned. Verify downloads with `Get-FileHash -Algorithm SHA256` before extracting.
+
 [Open an issue](https://github.com/TuiLaZeroTwo/DexPeek/issues) with your OS, command, expected result and actual output. Use a minimal reproducible example you can share publicly. Please keep private APKs and sensitive strings out of reports.
 
 ```powershell
