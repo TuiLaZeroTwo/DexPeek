@@ -213,6 +213,9 @@ impl<'a> Dex<'a> {
                     if !method {
                         continue;
                     }
+                    if word(&self.methods[id as usize], 0)? & 0xffff != word(row, 0)? {
+                        return Err(invalid(format!("wrong owner for method {id} at {off:#x}")));
+                    }
                     let code = next()?;
                     if code == 0 {
                         continue;
@@ -340,6 +343,13 @@ fn decode(mut data: &[u8]) -> Result<String> {
         }
     }
     Ok(text)
+}
+
+#[test]
+fn wrong_method_owner() {
+    let mut b = crate::fixture::calls();
+    b[288] = 0; // Log.write declared in Main's class data
+    assert!(Dex::parse(&b).unwrap().bodies().is_err());
 }
 
 #[test]

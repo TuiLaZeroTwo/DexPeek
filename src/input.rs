@@ -16,15 +16,16 @@ fn bounded(reader: impl Read, limit: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn number(name: &str) -> Option<u32> {
+// Equal-length decimal suffixes sort numerically by filename without integer conversion.
+fn suffix_length(name: &str) -> Option<usize> {
     let digits = name.strip_prefix("classes")?.strip_suffix(".dex")?;
     if digits.is_empty() {
-        return Some(1);
+        return Some(0);
     }
     if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok().filter(|&n| n >= 2)
+    (digits != "1").then_some(digits.len())
 }
 
 pub fn visit(path: &Path, mut emit: impl FnMut(&str, &[u8]) -> io::Result<()>) -> io::Result<()> {
@@ -59,7 +60,7 @@ pub fn visit(path: &Path, mut emit: impl FnMut(&str, &[u8]) -> io::Result<()>) -
     }
     let mut names = Vec::new();
     for name in zip.file_names() {
-        if let Some(n) = number(name) {
+        if let Some(n) = suffix_length(name) {
             if names.len() == 64 {
                 return Err(Error::new(InvalidData, "more than 64 DEX entries"));
             }
@@ -67,7 +68,7 @@ pub fn visit(path: &Path, mut emit: impl FnMut(&str, &[u8]) -> io::Result<()>) -
         }
     }
     names.sort_unstable();
-    if !matches!(names.first(), Some((1, _))) {
+    if !matches!(names.first(), Some((0, _))) {
         return Err(Error::new(InvalidData, "missing root classes.dex"));
     }
     let mut remaining = 4 * LIMIT;
@@ -116,7 +117,15 @@ fn archive_order() {
     })
     .unwrap();
     std::fs::remove_file(path).unwrap();
-    assert_eq!(names, ["classes.dex", "classes2.dex", "classes10.dex"]);
+    assert_eq!(
+        names,
+        [
+            "classes.dex",
+            "classes2.dex",
+            "classes10.dex",
+            "classes4294967296.dex"
+        ]
+    );
     assert!(bounded(&b"12345"[..], 4).is_err());
 }
 

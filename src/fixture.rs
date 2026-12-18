@@ -12,6 +12,7 @@ pub fn apk() -> std::path::PathBuf {
     let mut zip = zip::ZipWriter::new(File::create_new(&path).unwrap());
     for (name, mode, bytes) in [
         ("classes10.dex", Stored, tiny()),
+        ("classes4294967296.dex", Stored, tiny()),
         ("classes2.dex", Deflated, calls()),
         ("ignored2.dex", Stored, tiny()),
         ("assets/classes.dex", Stored, vec![]),
