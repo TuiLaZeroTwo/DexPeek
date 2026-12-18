@@ -48,13 +48,13 @@ foreach ($p in ($meta.packages | Sort-Object name,version)) {
 }
 $null = New-Item -ItemType Directory $stage
 Copy-Item $executables $stage
-Copy-Item README.md,LICENSE $stage
+Copy-Item README.md,CHANGELOG.md,LICENSE $stage
 $notices.ToString() | Set-Content "$stage/THIRD-PARTY-NOTICES.txt" -Encoding UTF8
 Compress-Archive -Path $stage -DestinationPath $zip
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
 try {
-    $expected = 'dexpeek.exe','dexpeek-gui.exe','README.md','LICENSE','THIRD-PARTY-NOTICES.txt' | ForEach-Object {"$base/$_"}
+    $expected = 'dexpeek.exe','dexpeek-gui.exe','README.md','CHANGELOG.md','LICENSE','THIRD-PARTY-NOTICES.txt' | ForEach-Object {"$base/$_"}
     if (Compare-Object $expected ($archive.Entries.FullName -replace '\\','/')) { throw 'Unexpected ZIP contents' }
 } finally { $archive.Dispose() }
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()

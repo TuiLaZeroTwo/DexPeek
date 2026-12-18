@@ -10,6 +10,22 @@ DexPeek reads files locally. It never executes the app, uploads its contents, or
 
 ## Quick start
 
+**Windows x64:** [Download DexPeek v0.3.0](https://github.com/TuiLaZeroTwo/DexPeek/releases/download/v0.3.0/DexPeek-v0.3.0-windows-x86_64.zip) · [SHA-256](https://github.com/TuiLaZeroTwo/DexPeek/releases/download/v0.3.0/DexPeek-v0.3.0-windows-x86_64.zip.sha256) · [Changelog](https://github.com/TuiLaZeroTwo/DexPeek/blob/v0.3.0/CHANGELOG.md)
+
+Download both files to the same folder. Open PowerShell there and run:
+
+```powershell
+$zip = 'DexPeek-v0.3.0-windows-x86_64.zip'
+if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne ((Get-Content "$zip.sha256" -Raw) -split '\s+')[0]) { throw 'Checksum mismatch' }
+Expand-Archive $zip -DestinationPath .
+cd DexPeek-v0.3.0-windows-x86_64
+.\dexpeek-gui.exe
+```
+
+For command-line use, run `.\dexpeek.exe info sample.apk` from the extracted folder. The portable build is unsigned. No Rust installation is needed to run it.
+
+### Build from source
+
 Install [Git](https://git-scm.com/downloads) and [stable Rust](https://rustup.rs/). On Windows, use the MSVC toolchain with Visual Studio Build Tools' **Desktop development with C++** workload, or the GNU toolchain with matching MinGW `dlltool.exe` and `as.exe` on `PATH`.
 
 ```powershell
