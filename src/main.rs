@@ -1,9 +1,6 @@
-mod code;
-mod dex;
+use dexpeek::{code, dex::Dex, input};
 #[cfg(test)]
 mod fixture;
-mod input;
-use dex::Dex;
 use std::{
     env,
     io::{self, Write},
@@ -39,6 +36,14 @@ fn run(path: &Path, cmd: &str, query: &str) -> io::Result<()> {
     input::visit(path, |name, bytes| {
         report(&Dex::parse(bytes)?, name, cmd, query, &mut out)
     })
+}
+
+#[test]
+fn cli_archive() {
+    let path = fixture::apk();
+    let status = run(&path, "search", "unmatched literal");
+    std::fs::remove_file(path).unwrap();
+    status.unwrap();
 }
 
 #[test]
