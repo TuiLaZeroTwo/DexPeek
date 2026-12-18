@@ -1,3 +1,55 @@
+pub fn calls() -> Vec<u8> {
+    let mut b = vec![0; 320];
+    b[..8].copy_from_slice(b"dex\n035\0");
+    fn put(b: &mut [u8], at: usize, words: &[u32]) {
+        for (dest, n) in b[at..].chunks_mut(4).zip(words) {
+            dest.copy_from_slice(&n.to_le_bytes());
+        }
+    }
+    put(&mut b, 56, &[10, 112, 6, 152, 3, 176, 0, 0, 3, 212, 1, 236]);
+    put(&mut b, 152, &[0, 1, 2, 3, 4, 5]);
+    put(&mut b, 176, &[5, 5, 0, 6, 5, 268, 7, 5, 276]);
+    put(&mut b, 212, &[0x10002, 9, 0x20002, 9, 3, 8]);
+    put(&mut b, 236, &[3, 1, 4, 0, u32::MAX, 0, 284, 0]);
+    put(&mut b, 268, &[1, 0, 1, 1]);
+    b[284..292].copy_from_slice(&[0, 0, 1, 0, 2, 9, 0xa4, 2]);
+    put(&mut b, 292, &[1, 1, 0, 5]);
+    b[308..318].copy_from_slice(&[18, 0, 113, 16, 0, 0, 0, 0, 14, 0]);
+    for (i, s) in [
+        "I",
+        "J",
+        "Ldemo/Log;",
+        "Ldemo/Main;",
+        "Ljava/lang/Object;",
+        "V",
+        "VI",
+        "VJ",
+        "run",
+        "write",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let pos = b.len() as u32;
+        put(&mut b, 112 + 4 * i, &[pos]);
+        b.push(s.len() as u8);
+        b.extend(s.as_bytes());
+        b.push(0);
+    }
+    b.resize(b.len().next_multiple_of(4), 0);
+    let map = b.len() as u32;
+    for v in [
+        11u32, 0, 1, 0, 1, 10, 112, 2, 6, 152, 3, 3, 176, 5, 3, 212, 6, 1, 236, 0x1001, 2, 268,
+        0x2000, 1, 284, 0x2001, 1, 292, 0x2002, 10, 320, 0x1000, 1, map,
+    ] {
+        b.extend(v.to_le_bytes());
+    }
+    let size = b.len() as u32;
+    put(&mut b, 32, &[size, 112, 0x12345678, 0, 0, map]);
+    put(&mut b, 104, &[size - 268, 268]);
+    b
+}
+
 pub fn tiny() -> Vec<u8> {
     let mut b = vec![0; 160];
     b[..8].copy_from_slice(b"dex\n035\0");

@@ -19,7 +19,9 @@ pub struct Dex<'a> {
     types: &'a [u8],
     definitions: &'a [u8],
     data_start: usize,
-    methods: usize,
+    methods: &'a [[u8; 8]],
+    protos: &'a [[u8; 12]],
+    data: &'a [u8],
 }
 
 impl<'a> Dex<'a> {
@@ -64,9 +66,12 @@ impl<'a> Dex<'a> {
         table(44, 1)?;
         let strings = table(56, 4)?;
         let types = table(64, 4)?;
-        table(72, 12)?;
+        let protos = table(72, 12)?.as_chunks().0;
         table(80, 8)?;
-        let methods = table(88, 8)?.len() / 8;
+        let methods = table(88, 8)?.as_chunks().0;
+        if methods.len() > 65536 || protos.len() > 65535 {
+            return Err(invalid("oversized method or prototype table at 0x48/0x58"));
+        }
         let definitions = table(96, 32)?;
         let data = table(104, 1)?;
         let data_start = word(bytes, 108)? as usize;
@@ -89,6 +94,8 @@ impl<'a> Dex<'a> {
             definitions,
             data_start,
             methods,
+            protos,
+            data,
         })
     }
 
@@ -123,6 +130,105 @@ impl<'a> Dex<'a> {
             .map(|row| self.type_name(word(row, 0)?))
     }
 
+    fn data_at(&self, off: u32, alignment: u32) -> Result<&'a [u8]> {
+        if off.is_multiple_of(alignment)
+            && let Some(i) = (off as usize).checked_sub(self.data_start)
+            && i < self.data.len()
+        {
+            return Ok(&self.data[i..]);
+        }
+        Err(invalid(format!("invalid data offset {off:#x}")))
+    }
+
+    fn signature(&self, id: u32) -> Result<String> {
+        let row = self
+            .methods
+            .get(id as usize)
+            .ok_or_else(|| invalid(format!("invalid method {id}")))?;
+        let pair = word(row, 0)?;
+        let proto = self
+            .protos
+            .get((pair >> 16) as usize)
+            .ok_or_else(|| invalid(format!("invalid prototype for method {id}")))?;
+        let mut sig = format!(
+            "{}->{}(",
+            self.type_name(pair & 65535)?,
+            self.string(word(row, 4)?)?
+        );
+        let off = word(proto, 8)?;
+        if off != 0 {
+            let list = self.data_at(off, 4)?;
+            let count = word(list, 0)? as usize;
+            if count > 65535 || count > (list.len() - 4) / 2 {
+                return Err(invalid(format!("bad parameter list at {off:#x}")));
+            }
+            for &p in &list[4..].as_chunks::<2>().0[..count] {
+                sig.push_str(&self.type_name(u16::from_le_bytes(p).into())?);
+                if sig.len() > self.bytes.len() {
+                    return Err(invalid(format!("oversized method signature {id}")));
+                }
+            }
+        }
+        sig.push(')');
+        sig.push_str(&self.type_name(word(proto, 4)?)?);
+        Ok(sig)
+    }
+
+    fn bodies(&self) -> Result<Vec<(u32, &'a [u8])>> {
+        let mut bodies = Vec::new();
+        let fields = word(self.bytes, 80)?;
+        let mut remaining = self.methods.len();
+        for row in self.definitions.as_chunks::<32>().0 {
+            let off = word(row, 24)?;
+            if off == 0 {
+                continue;
+            }
+            let mut data = self.data_at(off, 1)?;
+            let mut next =
+                || uleb(&mut data).map_err(|e| invalid(format!("class data at {off:#x}: {e}")));
+            let counts = [next()?, next()?, next()?, next()?];
+            for (group, count) in counts.into_iter().enumerate() {
+                let method = group >= 2;
+                let limit = if method {
+                    self.methods.len() as u32
+                } else {
+                    fields
+                };
+                if count > limit {
+                    return Err(invalid(format!("bad member count at {off:#x}")));
+                }
+                if method {
+                    remaining = remaining
+                        .checked_sub(count as usize)
+                        .ok_or_else(|| invalid(format!("excess methods at {off:#x}")))?;
+                }
+                let mut id = 0u32;
+                for index in 0..count {
+                    let delta = next()?;
+                    id = id
+                        .checked_add(delta)
+                        .filter(|&n| n < limit && (index == 0 || delta != 0))
+                        .ok_or_else(|| invalid(format!("invalid member at {off:#x}")))?;
+                    next()?; // access flags
+                    if !method {
+                        continue;
+                    }
+                    let code = next()?;
+                    if code == 0 {
+                        continue;
+                    }
+                    let item = self.data_at(code, 4)?;
+                    let units = word(item, 12)? as usize;
+                    if units > (item.len() - 16) / 2 {
+                        return Err(invalid(format!("truncated instructions at {code:#x}")));
+                    }
+                    bodies.push((id, &item[16..16 + units * 2]));
+                }
+            }
+        }
+        Ok(bodies)
+    }
+
     pub fn info(&self) -> String {
         format!(
             "{} bytes={} strings={} classes={} methods={}",
@@ -130,7 +236,7 @@ impl<'a> Dex<'a> {
             self.bytes.len(),
             self.strings.len() / 4,
             self.definitions.len() / 32,
-            self.methods
+            self.methods.len()
         )
     }
 }
@@ -199,6 +305,21 @@ fn decode(mut data: &[u8]) -> Result<String> {
         }
     }
     Ok(text)
+}
+
+#[test]
+fn method_tables() {
+    let mut b = crate::fixture::calls();
+    let d = Dex::parse(&b).unwrap();
+    assert_eq!(d.signature(0).unwrap(), "Ldemo/Log;->write(I)V");
+    assert_eq!(d.signature(1).unwrap(), "Ldemo/Log;->write(J)V");
+    assert_eq!(d.signature(2).unwrap(), "Ldemo/Main;->run()V");
+    assert_eq!(
+        d.bodies().unwrap(),
+        [(2, &[18, 0, 113, 16, 0, 0, 0, 0, 14, 0][..])]
+    );
+    b[304..308].fill(255);
+    assert!(Dex::parse(&b).unwrap().bodies().is_err());
 }
 
 #[test]
