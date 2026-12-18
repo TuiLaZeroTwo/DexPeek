@@ -1,5 +1,6 @@
 pub mod code;
 pub mod dex;
+pub mod diff;
 #[cfg(test)]
 mod fixture;
 pub mod input;

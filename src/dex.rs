@@ -112,6 +112,10 @@ impl<'a> Dex<'a> {
     }
 
     pub fn string(&self, id: u32) -> Result<String> {
+        self.read_string(id,false)
+    }
+
+    fn read_string(&self,id:u32,strict:bool)->Result<String>{
         if id >= self.string_count() {
             return Err(invalid(format!("invalid string ID {id}")));
         }
@@ -120,7 +124,20 @@ impl<'a> Dex<'a> {
         if !(self.data_start..end).contains(&at) {
             return Err(invalid(format!("string {id} outside data at {at:#x}")));
         }
-        decode(&self.bytes[at..end]).map_err(|e| invalid(format!("string {id} at {at:#x}: {e}")))
+        decode_text(&self.bytes[at..end],strict).map_err(|e| invalid(format!("string {id} at {at:#x}: {e}")))
+    }
+
+    pub(crate) fn comparison_values(&self,classes:bool,mut add:impl FnMut(String)->Result<()>)->Result<()> {
+        if classes {
+            for row in self.definitions.as_chunks::<32>().0 {
+                let id=word(row,0)? as usize;
+                if id>=self.types.len()/4{return Err(invalid(format!("invalid type ID {id}")));}
+                add(self.read_string(word(self.types,id*4)?,true)?)?;
+            }
+        }else{
+            for id in 0..self.string_count(){add(self.read_string(id,true)?)?;}
+        }
+        Ok(())
     }
 
     fn type_name(&self, id: u32) -> Result<String> {
@@ -325,7 +342,10 @@ fn continuation(data: &mut &[u8]) -> Result<u16> {
     Ok(u16::from(b & 63))
 }
 
-fn decode(mut data: &[u8]) -> Result<String> {
+#[cfg(test)]
+fn decode(data:&[u8])->Result<String>{decode_text(data,false)}
+
+fn decode_text(mut data: &[u8],strict:bool) -> Result<String> {
     let count = uleb(&mut data)?;
     let mut units = Vec::new();
     for _ in 0..count {
@@ -354,6 +374,7 @@ fn decode(mut data: &[u8]) -> Result<String> {
     for ch in char::decode_utf16(units) {
         match ch {
             Ok(c) => text.push(c),
+            Err(_) if strict=>return Err(invalid("unpaired surrogate in comparison")),
             Err(e) => text.push_str(&format!("\\u{:04X}", e.unpaired_surrogate())),
         }
     }

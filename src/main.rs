@@ -84,9 +84,23 @@ fn output_rows() {
     }
 }
 
+fn diff(old:&Path,new:&Path,kind:dexpeek::diff::Kind)->io::Result<()> {
+    let changes=dexpeek::diff::compare(old,new,kind)?;
+    let mut out=io::stdout().lock();
+    for (sign,items) in [("-",changes.removed),("+",changes.added)]{
+        for item in items {writeln!(out,"{sign} {}",item.escape_debug())?;}
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = env::args_os().skip(1).collect();
     let (cmd, path, query) = match args.as_slice() {
+        [cmd,old,new,kind] if cmd=="diff" && (kind=="classes" || kind=="strings")=>{
+            use dexpeek::diff::Kind;
+            let k=if kind=="classes"{Kind::Classes}else{Kind::Strings};
+            return match diff(Path::new(old),Path::new(new),k){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e}");ExitCode::FAILURE}};
+        }
         [cmd, path] if matches!(cmd.to_str(), Some("info" | "strings" | "classes")) => {
             (cmd.to_str().unwrap_or_default(), PathBuf::from(path), "")
         }
@@ -100,7 +114,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "usage: dexpeek <info|classes|strings> FILE\n       dexpeek search FILE TEXT\n       dexpeek calls FILE 'Ldemo/Log;->write(I)V'"
+                "usage: dexpeek <info|classes|strings> FILE\n       dexpeek search FILE TEXT\n       dexpeek calls FILE 'Ldemo/Log;->write(I)V'\n       dexpeek diff OLD NEW <classes|strings>"
             );
             return ExitCode::from(2);
         }
