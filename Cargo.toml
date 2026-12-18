@@ -1,6 +1,9 @@
 [package]
 name = "dexpeek"
 version = "0.1.0"
+description = "Inspect Android APK and DEX files offline with a Rust CLI and Windows GUI"
+license = "MIT"
+repository = "https://github.com/TuiLaZeroTwo/DexPeek"
 edition = "2024"
 default-run = "dexpeek"
 

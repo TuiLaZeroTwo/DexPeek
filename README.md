@@ -1,36 +1,97 @@
-# dexpeek
+# DexPeek
 
-Read-only DEX and APK inspector. Build with stable Rust (`cargo build --release`); run tests with `cargo test`.
+Inspect Android APK and DEX files offline. Browse classes, search decoded strings, and find the exact Dalvik instructions that call a method. Use the **Windows desktop app** for exploration or the **Rust CLI** for scripts.
 
-## Windows GUI
+[Quick start](#quick-start) · [Desktop app](#desktop-app) · [CLI examples](#cli-examples) · [How calls work](#how-calls-work) · [MIT license](LICENSE)
 
-Launch `target\release\dexpeek-gui.exe`. Drop an APK or DEX onto the window, or use **Open file** (`Ctrl+O`). Select **All DEX** or a single archive entry. Use **Classes** or **Strings** to filter by case-sensitive substring, then press Enter. In **Calls**, paste `Ljava/lang/String;->length()I` without quotes and click **Find calls**. Select a row and choose **Copy value**, or double-click it, to copy its complete unescaped value.
+![DexPeek showing DEX version, byte size, string, class and method counts for an APK](docs/overview.png)
 
-Queries stay in their tabs. Results are limited to 32 MiB per tab. If truncated, refine the filter or use the CLI. A background scan finishes before the next one starts. Values containing NUL use escaped clipboard text to avoid Windows truncation. Unicode coverage depends on installed fonts.
+DexPeek reads files locally. It never executes the app, uploads its contents, or extracts APK entries to disk. No Java, Android SDK, emulator, or connected phone required.
 
-```powershell
-cargo test --features gui
-cargo build --release --features gui
-.\target\release\dexpeek-gui.exe sample.apk
-```
+## Quick start
 
-The GUI uses eframe/egui and a native file picker. For GNU Windows builds, put matching GNU Binutils (`dlltool.exe` and `as.exe`) on PATH. CLI-only builds skip the GUI dependencies.
-
-## Command line
+Install [Git](https://git-scm.com/downloads) and [stable Rust](https://rustup.rs/). On Windows, use the MSVC toolchain with Visual Studio Build Tools' **Desktop development with C++** workload, or the GNU toolchain with matching MinGW `dlltool.exe` and `as.exe` on `PATH`.
 
 ```powershell
-cd target\release
-.\dexpeek.exe info sample.apk
-.\dexpeek.exe classes sample.dex
-.\dexpeek.exe strings sample.apk
-.\dexpeek.exe search sample.apk 'Xin chào'
-.\dexpeek.exe calls sample.apk 'Ljava/lang/String;->length()I'
+git clone https://github.com/TuiLaZeroTwo/DexPeek.git
+cd DexPeek
+cargo build --release --locked --features gui
+.\target\release\dexpeek-gui.exe
 ```
 
-All commands accept either format. `info` reports DEX version, bytes, string count, defined classes and method IDs (including references). `classes` lists definitions only. `strings` prints IDs and escaped values. `search` matches a literal, case-sensitive substring before output escaping.
+For the CLI alone, run `cargo build --release --locked`. Both executables go in `target\release` when built with `--features gui`.
 
-`calls` requires a full method descriptor, including return type. Use single quotes in PowerShell. `classes2.dex: Ldemo/Main;->run()V @0001` identifies the caller and hexadecimal offset in 16-bit code units from the start of its instructions. Only explicit method references count, including range and polymorphic invokes. No dynamic dispatch inference, reflection resolution or invoke-custom call-site analysis.
+## Desktop app
 
-Supports standard little-endian DEX 035 and 037–040. Classic APK ZIP directory, no duplicate names, stored or deflated root `classes.dex` plus `classes2.dex` and later in numeric order. No files extracted or executed. Limits: 64 DEX entries, 128 MiB each, 512 MiB total decoded DEX. Expanded parameter text bounded by input DEX size. Structural checks only; no APK signature, DEX checksum or full bytecode verification.
+1. Drop an `.apk` or `.dex` onto the window, or press **Ctrl+O**. You can also pass a path at launch: `.\target\release\dexpeek-gui.exe 'C:\Apps\sample.apk'`.
+2. Check **Overview** for counts per DEX. Leave **All DEX** selected or choose one entry, such as `classes2.dex`.
+3. In **Classes** or **Strings**, type a case-sensitive substring and press **Enter**. Each tab remembers its query.
+4. In **Calls**, paste `Ljava/lang/String;->length()I` without quotes and select **Find calls**.
+5. Double-click a row to copy the full value, or select it and click **Copy value**. Values containing NUL are escaped so Windows keeps the text after the NUL.
 
-Exit 0 includes no matches. Exit 1 means file or format error; earlier rows may already be printed. Exit 2 means invalid arguments. Diagnostics go to stderr.
+The GUI renders visible rows and scans in the background. Each tab retains up to 32 MiB of results. If a notice says results were truncated, narrow the filter or use the CLI. Unicode display depends on installed fonts.
+
+## CLI examples
+
+Run these PowerShell examples from the cloned repository. Replace `sample.apk` with your own file. All five commands also accept a standalone `.dex`.
+
+```powershell
+$dex = '.\target\release\dexpeek.exe'
+& $dex info sample.apk
+& $dex classes sample.apk
+& $dex strings sample.apk
+& $dex search sample.apk 'Welcome back'
+& $dex calls sample.apk 'Ljava/lang/String;->length()I'
+```
+
+| Command | Output |
+| --- | --- |
+| `info` | Version, bytes, string count, defined class count and method ID count per DEX. Method IDs include external references. |
+| `classes` | Class descriptors defined by the file. |
+| `strings` | String IDs and escaped values. IDs are local to each DEX. |
+| `search` | Literal, case-sensitive substring matches on decoded text before escaping. |
+| `calls` | Caller signatures and instruction offsets for the exact target method. |
+
+To save matches from a large APK:
+
+```powershell
+& $dex search sample.apk 'Welcome' | Set-Content -Encoding utf8 matches.txt
+```
+
+Exit codes: `0` success, including zero matches; `1` file or format error; `2` invalid arguments. Errors go to stderr. A late error can leave partial output, so check `$LASTEXITCODE` in scripts.
+
+## How calls work
+
+For `Ljava/lang/String;->length()I`, `Ljava/lang/String;` is the declaring class, `length` is the method, `()` means no arguments, and `I` means an integer return value. Quote the signature in PowerShell so the shell passes it unchanged.
+
+Example output:
+
+```text
+classes.dex: Lbq0;->toString()Ljava/lang/String; @008c
+classes.dex: Lbq0;->toString()Ljava/lang/String; @0093
+```
+
+Here, one caller contains two matching instructions. Offsets are hexadecimal, measured in 16-bit code units from the start of that method's instructions. An unused method ID produces no hit. DexPeek checks explicit references, including range and polymorphic invokes. It cannot infer runtime dispatch, reflection targets, or `invoke-custom` call sites.
+
+## Supported formats and limits
+
+- Standard little-endian DEX versions `035`, `037`, `038`, `039`, and `040`.
+- Classic APK ZIP directories with unique names and stored or deflated root entries. Requires `classes.dex`; numbered entries follow in numeric order.
+- Up to 64 DEX entries, 128 MiB per DEX and 512 MiB of decoded DEX data per scan. Expanded parameter text is bounded by DEX size.
+- Structural parsing only. DexPeek does not verify APK signatures, DEX checksums, or full bytecode validity.
+
+## Contributing
+
+[Open an issue](https://github.com/TuiLaZeroTwo/DexPeek/issues) with your OS, command, expected result and actual output. Use a minimal reproducible example you can share publicly. Please keep private APKs and sensitive strings out of reports.
+
+```powershell
+cargo fmt --check
+cargo test --locked --features gui
+cargo clippy --locked --features gui --all-targets -- -D warnings
+```
+
+If DexPeek helped you inspect an app, a GitHub star helps others find it.
+
+## License
+
+[MIT](LICENSE) © 2026 TuiLaZeroTwo
