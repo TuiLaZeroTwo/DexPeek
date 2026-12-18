@@ -2,11 +2,11 @@ mod code;
 mod dex;
 #[cfg(test)]
 mod fixture;
+mod input;
 use dex::Dex;
 use std::{
     env,
-    fs::File,
-    io::{self, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -35,18 +35,10 @@ fn report(dex: &Dex, name: &str, cmd: &str, query: &str, mut out: impl Write) ->
 }
 
 fn run(path: &Path, cmd: &str, query: &str) -> io::Result<()> {
-    const LIMIT: u64 = 128 * 1024 * 1024;
-    let mut bytes = Vec::new();
-    File::open(path)?.take(LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > LIMIT {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "DEX exceeds 128 MiB",
-        ));
-    }
-    let dex = Dex::parse(&bytes)?;
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    report(&dex, &name, cmd, query, io::stdout().lock())
+    let mut out = io::stdout().lock();
+    input::visit(path, |name, bytes| {
+        report(&Dex::parse(bytes)?, name, cmd, query, &mut out)
+    })
 }
 
 #[test]

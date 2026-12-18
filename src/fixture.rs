@@ -1,3 +1,30 @@
+pub fn apk() -> std::path::PathBuf {
+    use std::{fs::File, io::Write};
+    use zip::{
+        CompressionMethod::{Deflated, Stored},
+        write::SimpleFileOptions,
+    };
+    let path = std::env::temp_dir().join(format!(
+        "dexpeek-{}-{:?}.apk",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let mut zip = zip::ZipWriter::new(File::create_new(&path).unwrap());
+    for (name, mode, bytes) in [
+        ("classes10.dex", Stored, tiny()),
+        ("classes2.dex", Deflated, calls()),
+        ("ignored2.dex", Stored, tiny()),
+        ("assets/classes.dex", Stored, vec![]),
+        ("classes.dex", Stored, tiny()),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default().compression_method(mode))
+            .unwrap();
+        zip.write_all(&bytes).unwrap();
+    }
+    zip.finish().unwrap();
+    path
+}
+
 pub fn calls() -> Vec<u8> {
     let mut b = vec![0; 320];
     b[..8].copy_from_slice(b"dex\n035\0");
