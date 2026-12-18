@@ -38,7 +38,8 @@ impl<'a> Dex<'a> {
                 return Err(invalid(format!("invalid header field at {at:#x}")));
             }
         }
-        let table = |at, width: usize| -> Result<&'a [u8]> {
+        let mut ranges = Vec::new();
+        let mut table = |at, width: usize| -> Result<&'a [u8]> {
             let count = word(bytes, at)? as usize;
             let start = word(bytes, at + 4)? as usize;
             if count == 0 && start == 0 {
@@ -52,6 +53,12 @@ impl<'a> Dex<'a> {
                 .checked_mul(width)
                 .and_then(|n| start.checked_add(n))
                 .ok_or_else(bad)?;
+            if ranges.iter().any(|&(lo, hi)| start < hi && lo < end) {
+                return Err(invalid(format!(
+                    "overlapping table at header offset {at:#x}"
+                )));
+            }
+            ranges.push((start, end));
             bytes.get(start..end).ok_or_else(bad)
         };
         table(44, 1)?;
@@ -221,6 +228,13 @@ fn text_tables() {
     assert!(uleb(&mut &[255, 255, 255, 255, 16][..]).is_err());
     b[112..116].fill(0);
     assert!(Dex::parse(&b).unwrap().string(0).is_err());
+}
+
+#[test]
+fn overlapping_tables() {
+    let mut b = crate::fixture::tiny();
+    b[56..60].copy_from_slice(&3u32.to_le_bytes());
+    assert!(Dex::parse(&b).is_err());
 }
 
 #[test]
