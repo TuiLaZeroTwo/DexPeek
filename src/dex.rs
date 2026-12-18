@@ -45,7 +45,7 @@ impl<'a> Dex<'a> {
                 return Ok(&[]);
             }
             let bad = || invalid(format!("invalid table at header offset {at:#x}"));
-            if count == 0 || start < 112 || start % 4 != 0 {
+            if count == 0 || start < 112 || !start.is_multiple_of(4) {
                 return Err(bad());
             }
             let end = count
@@ -64,7 +64,10 @@ impl<'a> Dex<'a> {
         let data = table(104, 1)?;
         let data_start = word(bytes, 108)? as usize;
         let map = word(bytes, 52)? as usize;
-        if map < data_start || map % 4 != 0 || data.len() % 4 != 0 || map >= data_start + data.len()
+        if map < data_start
+            || !map.is_multiple_of(4)
+            || !data.len().is_multiple_of(4)
+            || map >= data_start + data.len()
         {
             return Err(invalid("invalid map offset at 0x34 or data size at 0x68"));
         }
@@ -82,6 +85,37 @@ impl<'a> Dex<'a> {
         })
     }
 
+    pub fn string_count(&self) -> u32 {
+        (self.strings.len() / 4) as u32
+    }
+
+    pub fn string(&self, id: u32) -> Result<String> {
+        if id >= self.string_count() {
+            return Err(invalid(format!("invalid string ID {id}")));
+        }
+        let at = word(self.strings, id as usize * 4)? as usize;
+        let end = self.data_start + word(self.bytes, 104)? as usize;
+        if !(self.data_start..end).contains(&at) {
+            return Err(invalid(format!("string {id} outside data at {at:#x}")));
+        }
+        decode(&self.bytes[at..end]).map_err(|e| invalid(format!("string {id} at {at:#x}: {e}")))
+    }
+
+    fn type_name(&self, id: u32) -> Result<String> {
+        if id as usize >= self.types.len() / 4 {
+            return Err(invalid(format!("invalid type ID {id}")));
+        }
+        self.string(word(self.types, id as usize * 4)?)
+    }
+
+    pub fn classes(&self) -> impl Iterator<Item = Result<String>> + '_ {
+        self.definitions
+            .as_chunks::<32>()
+            .0
+            .iter()
+            .map(|row| self.type_name(word(row, 0)?))
+    }
+
     pub fn info(&self) -> String {
         format!(
             "{} bytes={} strings={} classes={} methods={}",
@@ -92,6 +126,101 @@ impl<'a> Dex<'a> {
             self.methods
         )
     }
+}
+
+fn byte(data: &mut &[u8]) -> Result<u8> {
+    let (&b, rest) = data
+        .split_first()
+        .ok_or_else(|| invalid("truncated string"))?;
+    *data = rest;
+    Ok(b)
+}
+
+fn uleb(data: &mut &[u8]) -> Result<u32> {
+    let mut value = 0;
+    for shift in (0..=28).step_by(7) {
+        let b = byte(data)?;
+        if shift == 28 && b > 15 {
+            break;
+        }
+        value |= u32::from(b & 127) << shift;
+        if b < 128 {
+            return Ok(value);
+        }
+    }
+    Err(invalid("ULEB128 overflow"))
+}
+
+fn continuation(data: &mut &[u8]) -> Result<u16> {
+    let b = byte(data)?;
+    if b & 0xc0 != 0x80 {
+        return Err(invalid("invalid MUTF-8 continuation"));
+    }
+    Ok(u16::from(b & 63))
+}
+
+fn decode(mut data: &[u8]) -> Result<String> {
+    let count = uleb(&mut data)?;
+    let mut units = Vec::new();
+    for _ in 0..count {
+        let first = u16::from(byte(&mut data)?);
+        let unit = match first {
+            1..=127 => first,
+            0xc0 if byte(&mut data)? == 0x80 => 0,
+            0xc2..=0xdf => ((first & 31) << 6) | continuation(&mut data)?,
+            0xe0..=0xef => {
+                let n = ((first & 15) << 12)
+                    | (continuation(&mut data)? << 6)
+                    | continuation(&mut data)?;
+                if n < 0x800 {
+                    return Err(invalid("overlong MUTF-8"));
+                }
+                n
+            }
+            _ => return Err(invalid("invalid MUTF-8 or early terminator")),
+        };
+        units.push(unit);
+    }
+    if byte(&mut data)? != 0 {
+        return Err(invalid("missing string terminator"));
+    }
+    let mut text = String::new();
+    for ch in char::decode_utf16(units) {
+        match ch {
+            Ok(c) => text.push(c),
+            Err(e) => text.push_str(&format!("\\u{:04X}", e.unpaired_surrogate())),
+        }
+    }
+    Ok(text)
+}
+
+#[test]
+fn text_tables() {
+    let mut b = crate::fixture::tiny();
+    let d = Dex::parse(&b).unwrap();
+    assert_eq!(
+        d.classes().collect::<Result<Vec<_>>>().unwrap(),
+        ["Ldemo/Main;"]
+    );
+    assert!(d.string(2).is_err());
+    assert_eq!(
+        decode(&[3, 192, 128, 237, 160, 189, 237, 184, 128, 0]).unwrap(),
+        "\0😀"
+    );
+    assert_eq!(decode(&[1, 237, 160, 128, 0]).unwrap(), "\\uD800");
+    for data in [
+        &[1, 65][..],
+        &[2, 65, 0],
+        &[1, 192, 129, 0],
+        &[1, 224, 128, 128, 0],
+        &[1, 194, 65, 0],
+        &[0, 65, 0],
+    ] {
+        assert!(decode(data).is_err(), "{data:?}");
+    }
+    assert!(uleb(&mut &[255, 255, 255, 255, 16][..]).is_err());
+    b[112..116].fill(0);
+    assert!(Dex::parse(&b).unwrap().string(0).is_err());
 }
 
 #[test]
