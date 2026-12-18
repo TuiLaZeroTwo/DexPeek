@@ -6,8 +6,6 @@ Inspect Android APK and DEX files offline. Browse classes, search decoded string
 
 [![DexPeek demo: browse classes, search strings and find a method caller in a multidex APK](docs/demo.gif)](https://github.com/TuiLaZeroTwo/DexPeek/releases/download/v0.3.0/DexPeek-v0.1.0-demo.mp4)
 
-[Download the 20-second demo (MP4)](https://github.com/TuiLaZeroTwo/DexPeek/releases/download/v0.3.0/DexPeek-v0.1.0-demo.mp4) · Recorded with DexPeek v0.1.0
-
 DexPeek reads files locally. It never executes the app, uploads its contents, or extracts APK entries to disk. No Java, Android SDK, emulator, or connected phone required.
 
 ## Quick start
