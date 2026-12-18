@@ -13,6 +13,14 @@ fn word(bytes: &[u8], at: usize) -> Result<u32> {
         .ok_or_else(|| invalid(format!("missing word at {at:#x}")))
 }
 
+pub struct Summary {
+    pub version: u8,
+    pub bytes: u64,
+    pub strings: u64,
+    pub classes: u64,
+    pub methods: u64,
+}
+
 pub struct Dex<'a> {
     bytes: &'a [u8],
     strings: &'a [u8],
@@ -267,14 +275,21 @@ impl<'a> Dex<'a> {
         Ok(())
     }
 
+    pub fn summary(&self) -> Summary {
+        Summary {
+            version: (self.bytes[5] - b'0') * 10 + self.bytes[6] - b'0',
+            bytes: self.bytes.len() as u64,
+            strings: self.string_count().into(),
+            classes: (self.definitions.len() / 32) as u64,
+            methods: self.methods.len() as u64,
+        }
+    }
+
     pub fn info(&self) -> String {
+        let s = self.summary();
         format!(
-            "{} bytes={} strings={} classes={} methods={}",
-            String::from_utf8_lossy(&self.bytes[4..7]),
-            self.bytes.len(),
-            self.strings.len() / 4,
-            self.definitions.len() / 32,
-            self.methods.len()
+            "{:03} bytes={} strings={} classes={} methods={}",
+            s.version, s.bytes, s.strings, s.classes, s.methods
         )
     }
 }

@@ -23,6 +23,12 @@ For the CLI alone, run `cargo build --release --locked`. Both executables go in 
 
 ## Desktop app
 
+Press **Ctrl+1–4** to switch tabs, **Ctrl+F** to focus a filter and **Esc** to clear it. Select a row to inspect its full value in pages. Overview totals sum the selected DEX files; repeated method IDs count separately.
+
+### Reproduce the v0.1.0 demo
+
+Run `cargo test --lib export_demo -- --ignored` to create a synthetic `target/demo.apk`. Open it, select `classes2.dex`, search Strings for `write`, then use Calls with `Ldemo/Log;->write(I)V`. The caller is `Ldemo/Main;->run()V` at `@0001`. This fixture is for parser tests, not Android installation.
+
 1. Drop an `.apk` or `.dex` onto the window, or press **Ctrl+O**. You can also pass a path at launch: `.\target\release\dexpeek-gui.exe 'C:\Apps\sample.apk'`.
 2. Check **Overview** for counts per DEX. Leave **All DEX** selected or choose one entry, such as `classes2.dex`.
 3. In **Classes** or **Strings**, type a case-sensitive substring and press **Enter**. Each tab remembers its query.

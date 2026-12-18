@@ -1,3 +1,13 @@
+#[test]
+#[ignore = "exports synthetic demo inputs into target"]
+fn export_demo() {
+    let path = apk();
+    std::fs::copy(&path, "target/demo.apk").unwrap();
+    std::fs::remove_file(path).unwrap();
+    std::fs::write("target/before.dex", tiny()).unwrap();
+    std::fs::write("target/after.dex", calls()).unwrap();
+}
+
 pub fn apk() -> std::path::PathBuf {
     use std::{fs::File, io::Write};
     use zip::{

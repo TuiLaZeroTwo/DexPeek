@@ -13,6 +13,7 @@ struct Page {
     query: String,
     data: Option<Results>,
     selected: Option<usize>,
+    detail: usize,
     revision: u64,
     requested: bool,
 }
@@ -104,6 +105,18 @@ impl Inspector {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
+        if self.path.is_some() {
+            for (tab, key) in TABS.into_iter().zip([
+                egui::Key::Num1,
+                egui::Key::Num2,
+                egui::Key::Num3,
+                egui::Key::Num4,
+            ]) {
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, key)) {
+                    self.tab = tab;
+                }
+            }
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new("dexpeek").strong().size(23.).color(MINT));
             ui.separator();
@@ -154,8 +167,15 @@ impl Inspector {
             } else {
                 "Case-sensitive substring · Enter to filter"
             };
+            let id = ui.make_persistent_id(("filter", self.tab as usize));
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            let escape = ui.memory(|m| m.has_focus(id))
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut page.query)
+                    .id(id)
                     .desired_width(ui.available_width() - 135.)
                     .hint_text(hint)
                     .font(egui::TextStyle::Monospace),
@@ -165,7 +185,7 @@ impl Inspector {
                 .button(if calls { "Find calls" } else { "Filter" })
                 .clicked()
                 || enter;
-            let clear = ui.button("Clear").clicked();
+            let clear = ui.button("Clear").clicked() || escape;
             if clear {
                 page.query.clear();
             }
@@ -200,6 +220,54 @@ fn short_name(name: &str) -> String {
     }
 }
 
+fn empty_message(tab: Tab, query: &str) -> &'static str {
+    match (tab, query) {
+        (Tab::Classes, "") => "No classes in this selection.",
+        (Tab::Strings, "") => "No strings in this selection.",
+        _ => "No matches.",
+    }
+}
+
+fn highlight(text: &str, query: &str) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    let mut cuts = vec![0, text.len()];
+    let spans = text.find("->").and_then(|arrow| {
+        let start = arrow + 2;
+        let args = start + text[start..].find('(')?;
+        let ret = args + text[args..].find(')')? + 1;
+        cuts.extend([start, args, ret]);
+        Some((start, args, ret))
+    });
+    let mut hits = Vec::new();
+    if !query.is_empty() {
+        for (i, _) in text.match_indices(query) {
+            cuts.extend([i, i + query.len()]);
+            hits.push(i..i + query.len());
+        }
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    for pair in cuts.windows(2) {
+        let i = pair[0];
+        let color = if hits.iter().any(|h| h.contains(&i)) {
+            Color32::GOLD
+        } else {
+            match spans {
+                Some((start, _, _)) if i < start => Color32::LIGHT_BLUE,
+                Some((_, args, _)) if i < args => MINT,
+                Some((_, _, ret)) if i >= ret => Color32::LIGHT_RED,
+                _ => Color32::LIGHT_GRAY,
+            }
+        };
+        job.append(
+            &text[i..pair[1]],
+            0.,
+            egui::TextFormat::simple(egui::FontId::monospace(13.), color),
+        );
+    }
+    job
+}
+
 fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
     let Some(data) = &page.data else {
         if page.requested {
@@ -217,6 +285,35 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
     if let Some(error) = &data.error {
         ui.colored_label(Color32::LIGHT_RED, error);
     }
+    if tab == Tab::Overview && !data.rows.is_empty() {
+        ui.colored_label(
+            MUTED,
+            if data.error.is_some() {
+                "Partial totals"
+            } else {
+                "Totals across selected DEX files"
+            },
+        );
+        ui.add_space(6.);
+        ui.columns(4, |cols| {
+            for ((ui, title), n) in cols
+                .iter_mut()
+                .zip(["DEX bytes", "Strings", "Classes", "Method IDs"])
+                .zip(data.totals)
+            {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(26, 38, 53))
+                    .inner_margin(12)
+                    .corner_radius(6.)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.colored_label(MUTED, title);
+                        ui.label(RichText::new(n.to_string()).size(21.).strong().color(MINT));
+                    });
+            }
+        });
+        ui.add_space(14.);
+    }
     if data.truncated {
         ui.colored_label(
             Color32::YELLOW,
@@ -225,7 +322,7 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
     }
     if data.rows.is_empty() {
         if data.error.is_none() && !data.truncated {
-            ui.label("No matches.");
+            ui.label(empty_message(tab, &page.query));
         }
         return;
     }
@@ -238,6 +335,9 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
                 match tab {
                     Tab::Overview if data.rows.len() == 1 => "DEX file",
                     Tab::Overview => "DEX files",
+                    Tab::Classes if data.rows.len() == 1 => "class",
+                    Tab::Strings if data.rows.len() == 1 => "string",
+                    Tab::Calls if data.rows.len() == 1 => "call site",
                     Tab::Classes => "classes",
                     Tab::Strings => "strings",
                     Tab::Calls => "call sites",
@@ -264,6 +364,36 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
         }
     });
     ui.add_space(6.);
+    if let Some(i) = page.selected {
+        let value = &data.rows[i].value;
+        let start = page.detail;
+        let end = value.floor_char_boundary((start + 2048).min(value.len()));
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(start > 0, egui::Button::new("Previous"))
+                .clicked()
+            {
+                page.detail = value.ceil_char_boundary(start.saturating_sub(2048));
+            }
+            if ui
+                .add_enabled(end < value.len(), egui::Button::new("Next"))
+                .clicked()
+            {
+                page.detail = end;
+            }
+            ui.colored_label(MUTED, format!("Bytes {start}–{end} of {}", value.len()));
+        });
+        egui::ScrollArea::vertical()
+            .id_salt("detail")
+            .max_height(60.)
+            .show(ui, |ui| {
+                ui.add(
+                    egui::Label::new(value[start..end].escape_debug().to_string())
+                        .selectable(true)
+                        .wrap(),
+                );
+            });
+    }
     ui.monospace(
         RichText::new(format!(
             "{:<19}{}",
@@ -314,14 +444,14 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
                 };
                 ui.painter().rect_filled(rect, 3., fill);
                 let text = format!("{:<19}{idx}{preview}", short_name(name));
+                let job = highlight(&text, if tab == Tab::Calls { "" } else { &page.query });
+                let galley = ui.fonts(|fonts| fonts.layout_job(job));
                 ui.painter()
                     .with_clip_rect(rect.intersect(ui.clip_rect()))
-                    .text(
-                        rect.left_center(),
-                        egui::Align2::LEFT_CENTER,
-                        &text,
-                        egui::TextStyle::Monospace.resolve(ui.style()),
-                        ui.visuals().text_color(),
+                    .galley(
+                        rect.left_center() - Vec2::new(0., galley.size().y / 2.),
+                        galley,
+                        Color32::WHITE,
                     );
                 response.widget_info(|| {
                     egui::WidgetInfo::selected(
@@ -333,6 +463,7 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
                 });
                 if response.clicked() {
                     page.selected = Some(i);
+                    page.detail = 0;
                 }
                 if response.double_clicked() {
                     ui.ctx().copy_text(clipboard(&row.value));
@@ -433,6 +564,19 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[test]
+fn descriptor_spans_round_trip() {
+    let text = "Ldemo/Main;->xinChào(I)V";
+    let job = highlight(text, "Chào");
+    assert_eq!(job.text, text);
+    assert!(job.sections.len() >= 4);
+    assert_eq!(
+        empty_message(Tab::Classes, ""),
+        "No classes in this selection."
+    );
+    assert_eq!(empty_message(Tab::Classes, "Main"), "No matches.");
 }
 
 #[test]

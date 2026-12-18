@@ -24,6 +24,7 @@ pub struct Row {
 const CAP: usize = 32 * 1024 * 1024;
 #[derive(Default)]
 pub struct Results {
+    pub totals: [u64; 4],
     pub entries: Vec<String>,
     pub rows: Vec<Row>,
     pub error: Option<String>,
@@ -66,7 +67,17 @@ pub fn scan(path: &Path, tab: Tab, entry: &str, query: &str) -> Results {
         }
         let dex = dex::Dex::parse(bytes)?;
         match tab {
-            Tab::Overview => result.push(i, 0, dex.info())?,
+            Tab::Overview => {
+                let s = dex.summary();
+                for (sum, n) in result
+                    .totals
+                    .iter_mut()
+                    .zip([s.bytes, s.strings, s.classes, s.methods])
+                {
+                    *sum += n;
+                }
+                result.push(i, 0, dex.info())?;
+            }
             Tab::Classes => {
                 for class in dex.classes() {
                     let s = class?;
@@ -92,6 +103,20 @@ pub fn scan(path: &Path, tab: Tab, entry: &str, query: &str) -> Results {
         result.error = status.err().map(|e| e.to_string());
     }
     result
+}
+
+#[test]
+fn summary_matches_info() {
+    let b = fixture::tiny();
+    let s = dex::Dex::parse(&b).unwrap().summary();
+    assert_eq!(
+        (s.version, s.bytes, s.strings, s.classes, s.methods),
+        (35, 272, 2, 1, 0)
+    );
+    let path = fixture::apk();
+    let data = scan(&path, Tab::Overview, "classes2.dex", "");
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(data.totals, [532, 10, 1, 3]);
 }
 
 #[test]
