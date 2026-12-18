@@ -29,15 +29,29 @@ fn suffix_length(name: &str) -> Option<usize> {
 }
 
 pub fn visit(path: &Path, mut emit: impl FnMut(&str, &[u8]) -> io::Result<()>) -> io::Result<()> {
+    selected(path, "", &mut Vec::new(), |names, i, bytes| {
+        emit(&names[i], bytes)
+    })
+}
+
+pub(crate) fn selected(
+    path: &Path,
+    entry: &str,
+    entries: &mut Vec<String>,
+    mut emit: impl FnMut(&[String], usize, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let mut file = File::open(path)?;
     let mut magic = [0; 4];
     file.read_exact(&mut magic)?;
     file.rewind()?;
     if &magic == b"dex\n" {
-        return emit(
-            &path.file_name().unwrap_or_default().to_string_lossy(),
-            &bounded(file, LIMIT)?,
+        entries.push(
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
         );
+        return emit(entries, 0, &bounded(file, LIMIT)?);
     }
     if &magic != b"PK\x03\x04" {
         return Err(Error::new(
@@ -72,9 +86,13 @@ pub fn visit(path: &Path, mut emit: impl FnMut(&str, &[u8]) -> io::Result<()>) -
         return Err(Error::new(InvalidData, "missing root classes.dex"));
     }
     let mut remaining = 4 * LIMIT;
-    for (_, name) in names {
+    entries.extend(names.into_iter().map(|(_, name)| name));
+    for (i, name) in entries.iter().enumerate() {
+        if !entry.is_empty() && entry != name {
+            continue;
+        }
         let mut inspect = || -> io::Result<()> {
-            let entry = zip.by_name(&name)?;
+            let entry = zip.by_name(name)?;
             let size = entry.size();
             let limit = remaining.min(LIMIT);
             if size > limit {
@@ -85,7 +103,7 @@ pub fn visit(path: &Path, mut emit: impl FnMut(&str, &[u8]) -> io::Result<()>) -
                 return Err(Error::new(InvalidData, "incorrect DEX entry length"));
             }
             remaining -= size;
-            emit(&name, &bytes)
+            emit(entries, i, &bytes)
         };
         inspect().map_err(|e| Error::new(e.kind(), format!("{name}: {e}")))?;
     }

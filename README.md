@@ -2,6 +2,22 @@
 
 Read-only DEX and APK inspector. Build with stable Rust (`cargo build --release`); run tests with `cargo test`.
 
+## Windows GUI
+
+Launch `target\release\dexpeek-gui.exe`. Drop an APK or DEX onto the window, or use **Open file** (`Ctrl+O`). Select **All DEX** or a single archive entry. Use **Classes** or **Strings** to filter by case-sensitive substring, then press Enter. In **Calls**, paste `Ljava/lang/String;->length()I` without quotes and click **Find calls**. Select a row and choose **Copy value**, or double-click it, to copy its complete unescaped value.
+
+Queries stay in their tabs. Results are limited to 32 MiB per tab. If truncated, refine the filter or use the CLI. A background scan finishes before the next one starts. Values containing NUL use escaped clipboard text to avoid Windows truncation. Unicode coverage depends on installed fonts.
+
+```powershell
+cargo test --features gui
+cargo build --release --features gui
+.\target\release\dexpeek-gui.exe sample.apk
+```
+
+The GUI uses eframe/egui and a native file picker. For GNU Windows builds, put matching GNU Binutils (`dlltool.exe` and `as.exe`) on PATH. CLI-only builds skip the GUI dependencies.
+
+## Command line
+
 ```powershell
 cd target\release
 .\dexpeek.exe info sample.apk

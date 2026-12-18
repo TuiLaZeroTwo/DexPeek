@@ -2,6 +2,18 @@
 name = "dexpeek"
 version = "0.1.0"
 edition = "2024"
+default-run = "dexpeek"
 
 [dependencies]
+wgpu = { version = "24", default-features = false, features = ["dx12"], optional = true }
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "wgpu"], optional = true }
+rfd = { version = "0.15", default-features = false, optional = true }
 zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[features]
+gui = ["dep:eframe", "dep:rfd", "dep:wgpu"]
+
+[[bin]]
+name = "dexpeek-gui"
+path = "src/bin/dexpeek-gui.rs"
+required-features = ["gui"]

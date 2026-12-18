@@ -1,0 +1,497 @@
+#![windows_subsystem = "windows"]
+
+use dexpeek::{Results, Tab, code::valid_target, scan};
+use eframe::egui::{self, Color32, RichText, Vec2};
+use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
+
+const TABS: [Tab; 4] = [Tab::Overview, Tab::Classes, Tab::Strings, Tab::Calls];
+const MINT: Color32 = Color32::from_rgb(98, 224, 192);
+const MUTED: Color32 = Color32::from_rgb(158, 176, 195);
+
+#[derive(Default)]
+struct Page {
+    query: String,
+    data: Option<Results>,
+    selected: Option<usize>,
+    revision: u64,
+    requested: bool,
+}
+
+#[derive(Default)]
+struct Inspector {
+    path: Option<PathBuf>,
+    tab: Tab,
+    entry: String,
+    entries: Vec<String>,
+    pages: [Page; 4],
+    generation: u64,
+    worker: Option<(u64, Tab, mpsc::Receiver<Results>)>,
+}
+
+impl Inspector {
+    fn open(&mut self, path: PathBuf) {
+        self.path = Some(path);
+        self.entries.clear();
+        self.entry.clear();
+        self.tab = Tab::Overview;
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.generation += 1;
+        for (tab, page) in TABS.into_iter().zip(&mut self.pages) {
+            *page = Page {
+                query: std::mem::take(&mut page.query),
+                revision: self.generation,
+                requested: tab != Tab::Calls,
+                ..Default::default()
+            };
+        }
+    }
+
+    fn accept(&mut self, id: u64, tab: Tab, data: Results) {
+        let page = &mut self.pages[tab as usize];
+        if id == page.revision {
+            if tab == Tab::Overview {
+                self.entries.clone_from(&data.entries);
+            }
+            page.data = Some(data);
+        }
+    }
+
+    fn work(&mut self, ctx: &egui::Context) {
+        if let Some((id, tab, rx)) = self.worker.take() {
+            match rx.try_recv() {
+                Ok(data) => self.accept(id, tab, data),
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.worker = Some((id, tab, rx));
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                    return;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let mut data = Results::default();
+                    data.error = Some("Scan interrupted".into());
+                    self.accept(id, tab, data);
+                }
+            }
+        }
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let tab = self.tab;
+        let page = &self.pages[tab as usize];
+        if !page.requested || page.data.is_some() {
+            return;
+        }
+        let (id, query, entry) = (page.revision, page.query.clone(), self.entry.clone());
+        let (tx, rx) = mpsc::channel();
+        self.worker = Some((id, tab, rx));
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let data = scan(&path, tab, &entry, &query);
+            let _ = tx.send(data);
+            ctx.request_repaint();
+        });
+    }
+
+    fn choose(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Android files", &["apk", "dex"])
+            .pick_file()
+        {
+            self.open(path);
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("dexpeek").strong().size(23.).color(MINT));
+            ui.separator();
+            if ui.button("Open file…").on_hover_text("Ctrl+O").clicked() {
+                self.choose();
+            }
+            if let Some(path) = &self.path {
+                ui.label(
+                    egui::RichText::new(path.file_name().unwrap_or_default().to_string_lossy())
+                        .strong(),
+                )
+                .on_hover_text(path.display().to_string());
+            }
+        });
+        if self.path.is_none() {
+            return;
+        }
+        ui.add_space(12.);
+        ui.horizontal(|ui| {
+            for tab in TABS {
+                ui.selectable_value(&mut self.tab, tab, format!(" {tab:?} "));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let old = self.entry.clone();
+                egui::ComboBox::from_id_salt("entry")
+                    .width(155.)
+                    .selected_text(if old.is_empty() { "All DEX" } else { &old })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.entry, String::new(), "All DEX");
+                        for name in &self.entries {
+                            ui.selectable_value(&mut self.entry, name.clone(), name);
+                        }
+                    });
+                if old != self.entry {
+                    self.reset();
+                }
+            });
+        });
+        if self.tab == Tab::Overview {
+            return;
+        }
+        ui.add_space(10.);
+        let calls = self.tab == Tab::Calls;
+        let page = &mut self.pages[self.tab as usize];
+        ui.horizontal(|ui| {
+            let hint = if calls {
+                "Ljava/lang/String;->length()I"
+            } else {
+                "Case-sensitive substring · Enter to filter"
+            };
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut page.query)
+                    .desired_width(ui.available_width() - 135.)
+                    .hint_text(hint)
+                    .font(egui::TextStyle::Monospace),
+            );
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let go = ui
+                .button(if calls { "Find calls" } else { "Filter" })
+                .clicked()
+                || enter;
+            let clear = ui.button("Clear").clicked();
+            if clear {
+                page.query.clear();
+            }
+            if edit.changed() || go || clear {
+                self.generation += 1;
+                page.revision = self.generation;
+                page.selected = None;
+                page.data = None;
+                page.requested = if calls {
+                    go && valid_target(&page.query)
+                } else {
+                    go || page.query.is_empty()
+                };
+            }
+        });
+    }
+}
+
+fn clipboard(value: &str) -> String {
+    if value.contains('\0') {
+        value.escape_debug().to_string()
+    } else {
+        value.to_owned()
+    }
+}
+
+fn short_name(name: &str) -> String {
+    if name.chars().nth(18).is_some() {
+        format!("{}…", name.chars().take(17).collect::<String>())
+    } else {
+        name.to_owned()
+    }
+}
+
+fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
+    let Some(data) = &page.data else {
+        if page.requested {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Reading file…");
+            });
+        } else if tab == Tab::Calls && !valid_target(&page.query) {
+            ui.label("Enter a full method signature, including its return type.");
+        } else {
+            ui.label("Press Enter to run this query.");
+        }
+        return;
+    };
+    if let Some(error) = &data.error {
+        ui.colored_label(Color32::LIGHT_RED, error);
+    }
+    if data.truncated {
+        ui.colored_label(
+            Color32::YELLOW,
+            "32 MiB result limit reached. Narrow the filter or use the CLI for full output.",
+        );
+    }
+    if data.rows.is_empty() {
+        if data.error.is_none() && !data.truncated {
+            ui.label("No matches.");
+        }
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.colored_label(
+            MINT,
+            format!(
+                "{} {}",
+                data.rows.len(),
+                match tab {
+                    Tab::Overview if data.rows.len() == 1 => "DEX file",
+                    Tab::Overview => "DEX files",
+                    Tab::Classes => "classes",
+                    Tab::Strings => "strings",
+                    Tab::Calls => "call sites",
+                }
+            ),
+        );
+        if let Some(i) = page.selected {
+            let value = &data.rows[i].value;
+            let copy = ui.input(|input| input.events.contains(&egui::Event::Copy))
+                && !ui.ctx().wants_keyboard_input();
+            if ui
+                .button(if value.contains('\0') {
+                    "Copy escaped (contains NUL)"
+                } else {
+                    "Copy value"
+                })
+                .clicked()
+                || copy
+            {
+                ui.ctx().copy_text(clipboard(value));
+            }
+        } else {
+            ui.colored_label(MUTED, "Select a row to copy its value");
+        }
+    });
+    ui.add_space(6.);
+    ui.monospace(
+        RichText::new(format!(
+            "{:<19}{}",
+            "DEX FILE",
+            match tab {
+                Tab::Overview => "VERSION / SIZE / COUNTS",
+                Tab::Classes => "CLASS DESCRIPTOR",
+                Tab::Strings => "ID        VALUE",
+                Tab::Calls => "OFFSET    CALLER",
+            }
+        ))
+        .color(MUTED),
+    );
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .id_salt((tab as usize, page.revision))
+        .auto_shrink([false, false])
+        .show_rows(ui, 24., data.rows.len(), |ui, range| {
+            for i in range {
+                let row = &data.rows[i];
+                let name = &data.entries[row.entry];
+                let idx = match tab {
+                    Tab::Strings => format!("{:<10}", row.index),
+                    Tab::Calls => format!("{:<10}", format!("@{:04x}", row.index)),
+                    _ => String::new(),
+                };
+                let mut preview: String = row
+                    .value
+                    .chars()
+                    .take(256)
+                    .flat_map(char::escape_debug)
+                    .collect();
+                if row.value.chars().nth(256).is_some() {
+                    preview.push('…');
+                }
+                let (rect, response) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 24.),
+                    egui::Sense::click(),
+                );
+                let fill = if page.selected == Some(i) {
+                    ui.visuals().selection.bg_fill
+                } else if response.hovered() {
+                    Color32::from_rgb(43, 59, 76)
+                } else if i.is_multiple_of(2) {
+                    Color32::from_rgb(23, 32, 45)
+                } else {
+                    Color32::TRANSPARENT
+                };
+                ui.painter().rect_filled(rect, 3., fill);
+                let text = format!("{:<19}{idx}{preview}", short_name(name));
+                ui.painter()
+                    .with_clip_rect(rect.intersect(ui.clip_rect()))
+                    .text(
+                        rect.left_center(),
+                        egui::Align2::LEFT_CENTER,
+                        &text,
+                        egui::TextStyle::Monospace.resolve(ui.style()),
+                        ui.visuals().text_color(),
+                    );
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::WidgetType::SelectableLabel,
+                        true,
+                        page.selected == Some(i),
+                        text.as_str(),
+                    )
+                });
+                if response.clicked() {
+                    page.selected = Some(i);
+                }
+                if response.double_clicked() {
+                    ui.ctx().copy_text(clipboard(&row.value));
+                }
+                response.on_hover_text(name);
+            }
+        });
+}
+
+impl eframe::App for Inspector {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
+        {
+            self.open(path);
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::O)) {
+            self.choose();
+        }
+        egui::TopBottomPanel::top("toolbar")
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(27, 36, 49))
+                    .inner_margin(16),
+            )
+            .show(ctx, |ui| self.toolbar(ui));
+        self.work(ctx);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(17, 24, 34))
+                    .inner_margin(18),
+            )
+            .show(ctx, |ui| {
+                if self.path.is_none() {
+                    ui.add_space(ui.available_height() * 0.32);
+                    ui.vertical_centered(|ui| {
+                        ui.heading("Drop an APK or DEX here");
+                        ui.colored_label(
+                            MUTED,
+                            "Browse classes, search strings and trace method calls locally.",
+                        );
+                        ui.add_space(14.);
+                        if ui.button("Choose a file…").clicked() {
+                            self.choose();
+                        }
+                    });
+                } else {
+                    results(ui, self.tab, &mut self.pages[self.tab as usize]);
+                }
+            });
+    }
+}
+
+fn system_fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    let Some(root) = std::env::var_os("WINDIR") else {
+        return fonts;
+    };
+    let dir = PathBuf::from(root).join("Fonts");
+    for name in ["arial.ttf", "msyh.ttc", "malgun.ttf"] {
+        if let Ok(bytes) = std::fs::read(dir.join(name)) {
+            fonts
+                .font_data
+                .insert(name.into(), egui::FontData::from_owned(bytes).into());
+            for family in fonts.families.values_mut() {
+                family.push(name.into());
+            }
+        }
+    }
+    fonts
+}
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1060., 680.])
+            .with_min_inner_size([660., 400.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "dexpeek",
+        options,
+        Box::new(|cc| {
+            let mut style = egui::Style {
+                visuals: egui::Visuals::dark(),
+                ..Default::default()
+            };
+            style.spacing.button_padding = Vec2::new(10., 6.);
+            style.spacing.item_spacing = Vec2::new(8., 4.);
+            style.visuals.selection.bg_fill = Color32::from_rgb(28, 96, 94);
+            style.visuals.override_text_color = Some(Color32::from_rgb(225, 233, 241));
+            cc.egui_ctx.set_style(style);
+            cc.egui_ctx.set_fonts(system_fonts());
+            let mut app = Inspector::default();
+            if let Some(path) = std::env::args_os().nth(1) {
+                app.open(path.into());
+            }
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+#[test]
+fn unicode_fallback() {
+    let fonts = system_fonts();
+    assert!(
+        fonts.families[&egui::FontFamily::Monospace]
+            .iter()
+            .any(|f| f == "msyh.ttc")
+            || !PathBuf::from(r"C:\Windows\Fonts\msyh.ttc").exists()
+    );
+}
+
+#[test]
+fn clipboard_and_column() {
+    assert_eq!(clipboard("a\0b"), "a\\0b");
+    assert_eq!(short_name("12345678901234567890.dex").chars().count(), 18);
+}
+
+#[test]
+fn copy_full_selection() {
+    let ctx = egui::Context::default();
+    let mut data = Results::default();
+    let value = "Xin chào\n".repeat(60);
+    data.entries.push("classes.dex".into());
+    data.rows.push(dexpeek::Row {
+        entry: 0,
+        index: 0,
+        value: value.clone().into_boxed_str(),
+    });
+    let mut page = Page {
+        selected: Some(0),
+        data: Some(data),
+        ..Default::default()
+    };
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::Copy);
+    let output = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| results(ui, Tab::Strings, &mut page));
+    });
+    assert!(
+        output
+            .platform_output
+            .commands
+            .iter()
+            .any(|c| matches!(c,egui::OutputCommand::CopyText(s) if s==&value))
+    );
+}
+
+#[test]
+fn stale_results_and_tabs() {
+    let mut app = Inspector::default();
+    app.pages[1].query = "Main".into();
+    app.pages[2].query = "Hello".into();
+    app.open("first.apk".into());
+    let old = app.generation;
+    app.open("second.apk".into());
+    app.accept(old, Tab::Overview, Results::default());
+    assert!(app.pages[0].data.is_none());
+    assert_eq!(app.pages[1].query, "Main");
+    assert_eq!(app.pages[2].query, "Hello");
+}

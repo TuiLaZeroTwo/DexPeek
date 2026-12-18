@@ -58,11 +58,11 @@ impl Results {
 
 pub fn scan(path: &Path, tab: Tab, entry: &str, query: &str) -> Results {
     let mut result = Results::default();
-    let status = input::visit(path, |name, bytes| {
-        let i = result.entries.len();
-        result.entries.push(name.to_owned());
-        if !entry.is_empty() && entry != name {
-            return Ok(());
+    let mut entries = Vec::new();
+    let status = input::selected(path, entry, &mut entries, |names, i, bytes| {
+        if result.text_bytes == 0 {
+            result.text_bytes =
+                std::mem::size_of_val(names) + names.iter().map(String::capacity).sum::<usize>();
         }
         let dex = dex::Dex::parse(bytes)?;
         match tab {
@@ -87,10 +87,27 @@ pub fn scan(path: &Path, tab: Tab, entry: &str, query: &str) -> Results {
         }
         Ok(())
     });
+    result.entries = entries;
     if !result.truncated {
         result.error = status.err().map(|e| e.to_string());
     }
     result
+}
+
+#[test]
+fn recover_entry() {
+    let path = fixture::apk();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let pos = bytes.windows(8).rposition(|w| w == b"dex\n035\0").unwrap();
+    bytes[pos] = 0;
+    std::fs::write(&path, bytes).unwrap();
+    let overview = scan(&path, Tab::Overview, "", "");
+    assert!(overview.error.is_some());
+    assert_eq!(overview.entries.len(), 4);
+    let filtered = scan(&path, Tab::Strings, "classes2.dex", "write");
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(filtered.rows.len(), 1);
+    assert!(filtered.text_bytes > 5);
 }
 
 #[test]
