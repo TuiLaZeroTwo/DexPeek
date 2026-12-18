@@ -14,6 +14,7 @@ pub enum Tab {
     Classes,
     Strings,
     Calls,
+    Compare,
 }
 
 pub struct Row {
@@ -58,6 +59,40 @@ impl Results {
     }
 }
 
+pub fn compare_page(old: &Path, new: &Path, kind: diff::Kind, filter: &str) -> Results {
+    let mut result = Results::default();
+    let changes = match diff::compare(old, new, kind) {
+        Ok(d) => d,
+        Err(e) => {
+            result.error = Some(e.to_string());
+            return result;
+        }
+    };
+    comparison_rows(changes, filter, 0)
+}
+
+fn comparison_rows(changes: diff::Diff, filter: &str, used: usize) -> Results {
+    let mut result = Results {
+        entries: vec!["- Removed".into(), "+ Added".into()],
+        text_bytes: used + 2 * size_of::<String>() + 16,
+        ..Default::default()
+    };
+    result.totals = [
+        changes.removed.len() as u64,
+        changes.added.len() as u64,
+        0,
+        0,
+    ];
+    for (i, list) in [changes.removed, changes.added].into_iter().enumerate() {
+        for item in list {
+            if item.contains(filter) && result.push(i, 0, item.into_string()).is_err() {
+                return result;
+            }
+        }
+    }
+    result
+}
+
 pub fn scan(path: &Path, tab: Tab, entry: &str, query: &str) -> Results {
     let mut result = Results::default();
     let mut entries = Vec::new();
@@ -68,6 +103,7 @@ pub fn scan(path: &Path, tab: Tab, entry: &str, query: &str) -> Results {
         }
         let dex = dex::Dex::parse(bytes)?;
         match tab {
+            Tab::Compare => return Err(io::Error::other("Choose a second input")),
             Tab::Overview => {
                 let s = dex.summary();
                 for (sum, n) in result
@@ -104,6 +140,38 @@ pub fn scan(path: &Path, tab: Tab, entry: &str, query: &str) -> Results {
         result.error = status.err().map(|e| e.to_string());
     }
     result
+}
+
+#[test]
+fn truncated_counts_stay_exact() {
+    let d = diff::Diff {
+        removed: vec!["old".into()],
+        added: vec!["new".into(), "next".into()],
+    };
+    let page = comparison_rows(d, "", CAP - 100);
+    assert!(page.truncated);
+    assert_eq!(page.totals, [1, 2, 0, 0]);
+}
+
+#[test]
+fn compare_results() {
+    let apk = fixture::apk();
+    let dex = apk.with_extension("dex");
+    std::fs::write(&dex, fixture::tiny()).unwrap();
+    let result = compare_page(&dex, &apk, diff::Kind::Strings, "write");
+    assert_eq!(result.totals, [0, 8, 0, 0]);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(
+        compare_page(&apk, &dex, diff::Kind::Strings, "").totals,
+        [8, 0, 0, 0]
+    );
+    std::fs::remove_file(&dex).unwrap();
+    assert!(
+        compare_page(&apk, &dex, diff::Kind::Strings, "")
+            .error
+            .is_some()
+    );
+    std::fs::remove_file(apk).unwrap();
 }
 
 #[test]

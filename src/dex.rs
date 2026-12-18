@@ -112,10 +112,10 @@ impl<'a> Dex<'a> {
     }
 
     pub fn string(&self, id: u32) -> Result<String> {
-        self.read_string(id,false)
+        self.read_string(id, None)
     }
 
-    fn read_string(&self,id:u32,strict:bool)->Result<String>{
+    fn read_string(&self, id: u32, limit: Option<usize>) -> Result<String> {
         if id >= self.string_count() {
             return Err(invalid(format!("invalid string ID {id}")));
         }
@@ -124,18 +124,42 @@ impl<'a> Dex<'a> {
         if !(self.data_start..end).contains(&at) {
             return Err(invalid(format!("string {id} outside data at {at:#x}")));
         }
-        decode_text(&self.bytes[at..end],strict).map_err(|e| invalid(format!("string {id} at {at:#x}: {e}")))
+        decode_text(&self.bytes[at..end], limit)
+            .map_err(|e| invalid(format!("string {id} at {at:#x}: {e}")))
     }
 
-    pub(crate) fn comparison_values(&self,classes:bool,mut add:impl FnMut(String)->Result<()>)->Result<()> {
-        if classes {
-            for row in self.definitions.as_chunks::<32>().0 {
-                let id=word(row,0)? as usize;
-                if id>=self.types.len()/4{return Err(invalid(format!("invalid type ID {id}")));}
-                add(self.read_string(word(self.types,id*4)?,true)?)?;
+    pub(crate) fn comparison_values(
+        &self,
+        classes: bool,
+        mut limit: usize,
+        mut add: impl FnMut(String) -> Result<usize>,
+    ) -> Result<()> {
+        for ty in self.types.as_chunks::<4>().0 {
+            let id = u32::from_le_bytes(*ty);
+            if id >= self.string_count() {
+                return Err(invalid(format!("invalid descriptor string {id}")));
             }
-        }else{
-            for id in 0..self.string_count(){add(self.read_string(id,true)?)?;}
+        }
+        for id in 0..self.string_count() {
+            if classes {
+                let off = word(self.strings, id as usize * 4)?;
+                let mut data = self.data_at(off, 1)?;
+                let count = uleb(&mut data)?;
+                if count as usize >= data.len() {
+                    return Err(invalid(format!("invalid string length at {off:#x}")));
+                }
+            } else {
+                limit = add(self.read_string(id, Some(limit))?)?;
+            }
+        }
+        for row in self.definitions.as_chunks::<32>().0 {
+            let id = word(row, 0)? as usize;
+            if id >= self.types.len() / 4 {
+                return Err(invalid(format!("invalid type ID {id}")));
+            }
+            if classes {
+                limit = add(self.read_string(word(self.types, id * 4)?, Some(limit))?)?;
+            }
         }
         Ok(())
     }
@@ -343,11 +367,19 @@ fn continuation(data: &mut &[u8]) -> Result<u16> {
 }
 
 #[cfg(test)]
-fn decode(data:&[u8])->Result<String>{decode_text(data,false)}
+fn decode(data: &[u8]) -> Result<String> {
+    decode_text(data, None)
+}
 
-fn decode_text(mut data: &[u8],strict:bool) -> Result<String> {
+fn decode_text(mut data: &[u8], limit: Option<usize>) -> Result<String> {
     let count = uleb(&mut data)?;
-    let mut units = Vec::new();
+    let mut text = String::new();
+    let mut high = None;
+    let max = limit.unwrap_or(usize::MAX);
+    let budget = || invalid("comparison memory limit exceeded");
+    if count as usize > max {
+        return Err(budget());
+    }
     for _ in 0..count {
         let first = u16::from(byte(&mut data)?);
         let unit = match first {
@@ -365,20 +397,59 @@ fn decode_text(mut data: &[u8],strict:bool) -> Result<String> {
             }
             _ => return Err(invalid("invalid MUTF-8 or early terminator")),
         };
-        units.push(unit);
+        let mut pair = [unit, 0];
+        let mut len = 1;
+        if let Some(prev) = high.take() {
+            pair[0] = prev;
+            if !(0xd800..=0xdbff).contains(&unit) {
+                pair[1] = unit;
+                len = 2;
+            }
+        } else if (0xd800..=0xdbff).contains(&unit) {
+            high = Some(unit);
+            continue;
+        }
+        if (0xd800..=0xdbff).contains(&unit) {
+            high = Some(unit);
+        }
+        for ch in char::decode_utf16(pair[..len].iter().copied()) {
+            match ch {
+                Ok(c) => {
+                    let need = text.len() + c.len_utf8();
+                    if need > max {
+                        return Err(budget());
+                    }
+                    if need > text.capacity() {
+                        let target = need.max((text.capacity() * 2).max(16)).min(max);
+                        text.try_reserve_exact(target - text.len())
+                            .map_err(|_| budget())?;
+                    }
+                    text.push(c);
+                }
+                Err(_) if limit.is_some() => {
+                    return Err(invalid("unpaired surrogate in comparison"));
+                }
+                Err(e) => text.push_str(&format!("\\u{:04X}", e.unpaired_surrogate())),
+            }
+        }
     }
     if byte(&mut data)? != 0 {
         return Err(invalid("missing string terminator"));
     }
-    let mut text = String::new();
-    for ch in char::decode_utf16(units) {
-        match ch {
-            Ok(c) => text.push(c),
-            Err(_) if strict=>return Err(invalid("unpaired surrogate in comparison")),
-            Err(e) => text.push_str(&format!("\\u{:04X}", e.unpaired_surrogate())),
+    if let Some(last) = high {
+        if limit.is_some() {
+            return Err(invalid("unpaired surrogate in comparison"));
         }
+        text.push_str(&format!("\\u{last:04X}"));
     }
     Ok(text)
+}
+
+#[test]
+fn budget_before_decode() {
+    assert!(decode_text(&[3, 65, 66, 67, 0], Some(2)).is_err());
+    assert_eq!(decode_text(&[1, 192, 128, 0], Some(1)).unwrap(), "\0");
+    assert!(decode_text(&[1, 237, 160, 128, 0], Some(8)).is_err());
 }
 
 #[test]

@@ -1,10 +1,17 @@
 #![windows_subsystem = "windows"]
 
 use dexpeek::{Results, Tab, code::valid_target, scan};
+use dexpeek::{compare_page, diff::Kind};
 use eframe::egui::{self, Color32, RichText, Vec2};
 use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 
-const TABS: [Tab; 4] = [Tab::Overview, Tab::Classes, Tab::Strings, Tab::Calls];
+const TABS: [Tab; 5] = [
+    Tab::Overview,
+    Tab::Classes,
+    Tab::Strings,
+    Tab::Calls,
+    Tab::Compare,
+];
 const MINT: Color32 = Color32::from_rgb(98, 224, 192);
 const MUTED: Color32 = Color32::from_rgb(158, 176, 195);
 
@@ -24,13 +31,16 @@ struct Inspector {
     tab: Tab,
     entry: String,
     entries: Vec<String>,
-    pages: [Page; 4],
+    pages: [Page; 5],
+    new_file: Option<PathBuf>,
+    kind: Kind,
     generation: u64,
     worker: Option<(u64, Tab, mpsc::Receiver<Results>)>,
 }
 
 impl Inspector {
     fn open(&mut self, path: PathBuf) {
+        self.new_file = None;
         self.path = Some(path);
         self.entries.clear();
         self.entry.clear();
@@ -44,7 +54,7 @@ impl Inspector {
             *page = Page {
                 query: std::mem::take(&mut page.query),
                 revision: self.generation,
-                requested: tab != Tab::Calls,
+                requested: !matches!(tab, Tab::Calls | Tab::Compare),
                 ..Default::default()
             };
         }
@@ -53,7 +63,7 @@ impl Inspector {
     fn accept(&mut self, id: u64, tab: Tab, data: Results) {
         let page = &mut self.pages[tab as usize];
         if id == page.revision {
-            if tab == Tab::Overview {
+            if tab != Tab::Compare && !data.entries.is_empty() {
                 self.entries.clone_from(&data.entries);
             }
             page.data = Some(data);
@@ -88,8 +98,16 @@ impl Inspector {
         let (tx, rx) = mpsc::channel();
         self.worker = Some((id, tab, rx));
         let ctx = ctx.clone();
+        let pair = self.new_file.clone();
+        let kind = self.kind;
         thread::spawn(move || {
-            let data = scan(&path, tab, &entry, &query);
+            let data = if tab == Tab::Compare
+                && let Some(new) = pair
+            {
+                compare_page(&path, &new, kind, &query)
+            } else {
+                scan(&path, tab, &entry, &query)
+            };
             let _ = tx.send(data);
             ctx.request_repaint();
         });
@@ -104,6 +122,54 @@ impl Inspector {
         }
     }
 
+    fn swap(&mut self) {
+        std::mem::swap(&mut self.path, &mut self.new_file);
+        self.entry.clear();
+        self.entries.clear();
+        self.reset();
+    }
+
+    fn compare_controls(&mut self, ui: &mut egui::Ui) {
+        let previous = self.kind;
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(MUTED, "Whole files");
+            if ui.button("Choose new…").clicked()
+                && let Some(file) = rfd::FileDialog::new()
+                    .add_filter("Android files", &["apk", "dex"])
+                    .pick_file()
+            {
+                self.new_file = Some(file);
+                changed = true;
+            }
+            if ui
+                .add_enabled(self.new_file.is_some(), egui::Button::new("Swap"))
+                .clicked()
+            {
+                self.swap();
+            }
+            ui.selectable_value(&mut self.kind, Kind::Classes, "Classes");
+            ui.selectable_value(&mut self.kind, Kind::Strings, "Strings");
+        });
+        for (label, file) in [("Old", &self.path), ("New", &self.new_file)] {
+            if let Some(path) = file {
+                let text = format!(
+                    "{label}: {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                );
+                ui.add(egui::Label::new(&text).truncate())
+                    .on_hover_text(path.display().to_string());
+            }
+        }
+        if changed || previous != self.kind {
+            self.generation += 1;
+            self.pages[Tab::Compare as usize] = Page {
+                revision: self.generation,
+                ..Default::default()
+            };
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         if self.path.is_some() {
             for (tab, key) in TABS.into_iter().zip([
@@ -111,6 +177,7 @@ impl Inspector {
                 egui::Key::Num2,
                 egui::Key::Num3,
                 egui::Key::Num4,
+                egui::Key::Num5,
             ]) {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, key)) {
                     self.tab = tab;
@@ -139,6 +206,9 @@ impl Inspector {
             for tab in TABS {
                 ui.selectable_value(&mut self.tab, tab, format!(" {tab:?} "));
             }
+            if self.tab == Tab::Compare {
+                return;
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let old = self.entry.clone();
                 egui::ComboBox::from_id_salt("entry")
@@ -159,6 +229,10 @@ impl Inspector {
             return;
         }
         ui.add_space(10.);
+        let compare = self.tab == Tab::Compare;
+        if compare {
+            self.compare_controls(ui);
+        }
         let calls = self.tab == Tab::Calls;
         let page = &mut self.pages[self.tab as usize];
         ui.horizontal(|ui| {
@@ -171,8 +245,6 @@ impl Inspector {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
                 ui.memory_mut(|m| m.request_focus(id));
             }
-            let escape = ui.memory(|m| m.has_focus(id))
-                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut page.query)
                     .id(id)
@@ -181,8 +253,19 @@ impl Inspector {
                     .font(egui::TextStyle::Monospace),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let escape = (edit.has_focus() || edit.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Escape));
             let go = ui
-                .button(if calls { "Find calls" } else { "Filter" })
+                .add_enabled(
+                    !compare || self.new_file.is_some(),
+                    egui::Button::new(if compare {
+                        "Compare"
+                    } else if calls {
+                        "Find calls"
+                    } else {
+                        "Filter"
+                    }),
+                )
                 .clicked()
                 || enter;
             let clear = ui.button("Clear").clicked() || escape;
@@ -194,7 +277,9 @@ impl Inspector {
                 page.revision = self.generation;
                 page.selected = None;
                 page.data = None;
-                page.requested = if calls {
+                page.requested = if compare {
+                    self.new_file.is_some() && (go || clear)
+                } else if calls {
                     go && valid_target(&page.query)
                 } else {
                     go || page.query.is_empty()
@@ -275,6 +360,10 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
                 ui.spinner();
                 ui.label("Reading file…");
             });
+        } else if tab == Tab::Compare {
+            ui.label(
+                "Choose a second file, then click Compare. The filter applies to changes only.",
+            );
         } else if tab == Tab::Calls && !valid_target(&page.query) {
             ui.label("Enter a full method signature, including its return type.");
         } else {
@@ -320,6 +409,17 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
             "32 MiB result limit reached. Narrow the filter or use the CLI for full output.",
         );
     }
+    if tab == Tab::Compare && data.error.is_none() {
+        ui.horizontal(|ui| {
+            ui.colored_label(MINT, format!("+ {} added", data.totals[1]));
+            ui.colored_label(Color32::LIGHT_RED, format!("− {} removed", data.totals[0]));
+            ui.colored_label(MUTED, "before filtering");
+        });
+        if data.totals[..2] == [0, 0] {
+            ui.label("No differences in this category.");
+            return;
+        }
+    }
     if data.rows.is_empty() {
         if data.error.is_none() && !data.truncated {
             ui.label(empty_message(tab, &page.query));
@@ -341,6 +441,7 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
                     Tab::Classes => "classes",
                     Tab::Strings => "strings",
                     Tab::Calls => "call sites",
+                    Tab::Compare => "changes shown",
                 }
             ),
         );
@@ -387,22 +488,29 @@ fn results(ui: &mut egui::Ui, tab: Tab, page: &mut Page) {
             .id_salt("detail")
             .max_height(60.)
             .show(ui, |ui| {
+                let detail = value[start..end].escape_debug().to_string();
                 ui.add(
-                    egui::Label::new(value[start..end].escape_debug().to_string())
-                        .selectable(true)
-                        .wrap(),
+                    egui::TextEdit::multiline(&mut detail.as_str())
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(1)
+                        .font(egui::TextStyle::Monospace),
                 );
             });
     }
     ui.monospace(
         RichText::new(format!(
             "{:<19}{}",
-            "DEX FILE",
+            if tab == Tab::Compare {
+                "CHANGE"
+            } else {
+                "DEX FILE"
+            },
             match tab {
                 Tab::Overview => "VERSION / SIZE / COUNTS",
                 Tab::Classes => "CLASS DESCRIPTOR",
                 Tab::Strings => "ID        VALUE",
                 Tab::Calls => "OFFSET    CALLER",
+                Tab::Compare => "VALUE",
             }
         ))
         .color(MUTED),
@@ -564,6 +672,31 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     )
+}
+
+#[test]
+fn interrupted_pair_is_error() {
+    let mut app = Inspector::default();
+    app.open("a.dex".into());
+    app.tab = Tab::Compare;
+    app.new_file = Some("b.apk".into());
+    let (tx, rx) = mpsc::channel();
+    drop(tx);
+    app.worker = Some((app.generation, Tab::Compare, rx));
+    app.work(&egui::Context::default());
+    assert!(app.pages[4].data.as_ref().unwrap().error.is_some());
+}
+
+#[test]
+fn stale_pair_ignored() {
+    let mut app = Inspector::default();
+    app.open("a.apk".into());
+    app.new_file = Some("b.apk".into());
+    let id = app.generation;
+    app.swap();
+    app.accept(id, Tab::Compare, Results::default());
+    assert_eq!(app.path, Some("b.apk".into()));
+    assert!(app.pages[4].data.is_none());
 }
 
 #[test]

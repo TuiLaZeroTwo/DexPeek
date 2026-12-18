@@ -23,7 +23,7 @@ For the CLI alone, run `cargo build --release --locked`. Both executables go in 
 
 ## Desktop app
 
-Press **Ctrl+1–4** to switch tabs, **Ctrl+F** to focus a filter and **Esc** to clear it. Select a row to inspect its full value in pages. Overview totals sum the selected DEX files; repeated method IDs count separately.
+Press **Ctrl+1–5** to switch tabs, **Ctrl+F** to focus a filter and **Esc** to clear it. Select a row to inspect its full value in pages. Overview totals sum the selected DEX files; repeated method IDs count separately.
 
 ### Reproduce the v0.1.0 demo
 
@@ -39,7 +39,7 @@ The GUI renders visible rows and scans in the background. Each tab retains up to
 
 ## CLI examples
 
-Run these PowerShell examples from the cloned repository. Replace `sample.apk` with your own file. All five commands also accept a standalone `.dex`.
+Run these PowerShell examples from the cloned repository. Replace `sample.apk` with your own file. All commands also accept a standalone `.dex`.
 
 ```powershell
 $dex = '.\target\release\dexpeek.exe'
@@ -66,6 +66,19 @@ To save matches from a large APK:
 
 Exit codes: `0` success, including zero matches; `1` file or format error; `2` invalid arguments. Errors go to stderr. A late error can leave partial output, so check `$LASTEXITCODE` in scripts.
 
+## Compare builds
+
+Open the older file, switch to **Compare**, choose the new file, select **Classes** or **Strings**, then click **Compare**. **Swap** reverses the two inputs. Use the filter to narrow displayed changes. Counts cover both whole files before filtering, regardless of the single-DEX selector on other tabs.
+
+```powershell
+& $dex diff old.apk new.apk classes
+& $dex diff old.dex new.apk strings
+```
+
+`-` means removed, `+` means added. Each group is sorted. No output and exit 0 means the sets match. Duplicates, local IDs, ordering and moving a class between DEX files do not count as changes. Strings include descriptors. Obfuscation can produce many changes. Comparing names cannot detect method-body edits or infer renames.
+
+The engine limits combined retained comparison values and vector storage to 128 MiB, separate from input buffers. Invalid input, unpaired UTF-16 surrogates and over-budget comparisons return an error instead of partial differences. The GUI shows up to 32 MiB of rows; use the CLI for all changes.
+
 ## How calls work
 
 For `Ljava/lang/String;->length()I`, `Ljava/lang/String;` is the declaring class, `length` is the method, `()` means no arguments, and `I` means an integer return value. Quote the signature in PowerShell so the shell passes it unchanged.
@@ -88,7 +101,7 @@ Here, one caller contains two matching instructions. Offsets are hexadecimal, me
 
 ## Contributing
 
-To package a clean Windows x64 checkout, run `powershell -NoProfile -File scripts/package.ps1 -Version 0.1.0` with the version from `Cargo.toml`. The script builds both binaries, collects notices (including missing standard texts from SPDX), checks ZIP contents and writes a SHA-256 sidecar in `target/dist`. Packages are unsigned. Verify downloads with `Get-FileHash -Algorithm SHA256` before extracting.
+To package a clean Windows x64 checkout, run `powershell -NoProfile -File scripts/package.ps1 -Version 0.3.0` with the version from `Cargo.toml`. The script builds both binaries, collects notices (including missing standard texts from SPDX), checks ZIP contents and writes a SHA-256 sidecar in `target/dist`. Packages are unsigned. Verify downloads with `Get-FileHash -Algorithm SHA256` before extracting.
 
 [Open an issue](https://github.com/TuiLaZeroTwo/DexPeek/issues) with your OS, command, expected result and actual output. Use a minimal reproducible example you can share publicly. Please keep private APKs and sensitive strings out of reports.
 

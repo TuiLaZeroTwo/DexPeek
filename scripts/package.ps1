@@ -1,7 +1,8 @@
 param([Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version)
 $ErrorActionPreference = 'Stop'
 Set-Location "$PSScriptRoot\.."
-$meta = cargo metadata --locked --features gui --filter-platform ((rustc -vV | Select-String '^host: ').Line.Substring(6)) --format-version 1 | ConvertFrom-Json
+$hostTriple = (rustc -vV | Select-String '^host: ').Line.Substring(6)
+$meta = cargo metadata --locked --features gui --filter-platform $hostTriple --format-version 1 | ConvertFrom-Json
 if ($LASTEXITCODE -or ($meta.packages | Where-Object name -eq dexpeek).version -ne $Version) { throw 'Version mismatch' }
 $status = git status --porcelain
 if ($LASTEXITCODE -or $status) { throw 'Commit changes before packaging' }
@@ -13,8 +14,16 @@ if ((Test-Path $stage) -or (Test-Path $zip) -or (Test-Path "$zip.sha256")) { thr
 rustc -Vv
 cargo -V
 git rev-parse HEAD
-cargo build --locked --release --features gui --bins --target-dir target
+$build = cargo build --locked --release --features gui --bins --target-dir target --message-format json-render-diagnostics
 if ($LASTEXITCODE) { throw 'Build failed' }
+$executables = @($build | ConvertFrom-Json | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.executable -and $_.target.name -in 'dexpeek','dexpeek-gui' } | Select-Object -ExpandProperty executable)
+if ($executables.Count -ne 2) {throw 'Expected exactly two Cargo executables'}
+foreach ($exe in $executables) {
+    if ((Split-Path $exe) -ne (Resolve-Path target/release).Path) {throw 'Unexpected Cargo target override; use native Windows x64'}
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    $pe = [BitConverter]::ToInt32($bytes,60)
+    if ([BitConverter]::ToUInt16($bytes,$pe+4) -ne 0x8664) {throw 'Expected AMD64 PE binary'}
+}
 $notices = [Text.StringBuilder]::new()
 $apache = $meta.packages | Where-Object name -eq wgpu | Select-Object -First 1
 $apacheText = Get-Content (Join-Path (Split-Path $apache.manifest_path) LICENSE.APACHE) -Raw -Encoding UTF8
@@ -38,7 +47,8 @@ foreach ($p in ($meta.packages | Sort-Object name,version)) {
     foreach ($file in $files) { $null = $notices.AppendLine((Get-Content $file.FullName -Raw -Encoding UTF8)) }
 }
 $null = New-Item -ItemType Directory $stage
-Copy-Item target/release/dexpeek.exe,target/release/dexpeek-gui.exe,README.md,LICENSE $stage
+Copy-Item $executables $stage
+Copy-Item README.md,LICENSE $stage
 $notices.ToString() | Set-Content "$stage/THIRD-PARTY-NOTICES.txt" -Encoding UTF8
 Compress-Archive -Path $stage -DestinationPath $zip
 Add-Type -AssemblyName System.IO.Compression.FileSystem
